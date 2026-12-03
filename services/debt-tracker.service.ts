@@ -573,9 +573,40 @@ export type ClosedStatus = "CLOSED" | "FORECLOSED" | "CARD_CLOSED" | "REPAID" | 
 
 export type DebtTracker = Awaited<ReturnType<typeof buildDebtTracker>>;
 
+/**
+ * One lender's line on the monthly sheet for a month (null when nothing happened on it).
+ * Shared by the month sheet and the per-lender history in the Monthly Data tab.
+ */
+export function sheetRowOf(l: TrackerLender, selected: MonthKey, settledKeys: Set<string>) {
+  const row = l.months.find((r) => r.month === selected);
+  if (!row || isEmptyRow(row)) return null;
+  const settled = settledKeys.has(l.key);
+  return {
+    settled,
+    /** Paid off and nothing happened this month: shown on the Closed tab instead of the sheet. */
+    idle: settled && isIdleSettledRow(row),
+    key: l.key,
+    name: l.name,
+    kind: l.kind,
+    detail: l.detail,
+    href: l.href,
+    closed: l.closed,
+    row,
+    notes: l.notes.get(selected) ?? [],
+    pendingEmis: l.pendingEmis.get(selected) ?? [],
+    // This month's bill, else the earlier bill that falls due this month (e.g. last month's statement).
+    bill: l.bills.get(selected) ?? [...l.bills.values()].find((b) => b.dueDate && monthKey(b.dueDate) === selected) ?? null,
+    due: l.dues.get(selected) ?? null,
+    entryDueDate: l.dues.get(selected)?.source === "entered" ? l.dues.get(selected)!.dueDate : null,
+    rate: effectiveRate(row.interest, row.opening),
+    annualRatePct: l.annualRatePct,
+  };
+}
+
 /** The monthly sheet for one month, with totals, trends and the financial-year summary. */
-export async function getDebtTrackerMonth(userId: string, month: string | null | undefined, timezone = DEFAULT_TIMEZONE) {
-  const t = await buildDebtTracker(userId, timezone);
+export async function getDebtTrackerMonth(userId: string, month: string | null | undefined, timezone = DEFAULT_TIMEZONE, built?: DebtTracker) {
+  // Pages showing more than one view pass the tracker they already built.
+  const t = built ?? (await buildDebtTracker(userId, timezone));
   const m = month && monthParam.safeParse(month).success ? (month > t.current ? t.current : month) : t.current;
   const selected = m < t.firstMonth ? t.firstMonth : m;
   const prevKey = nextMonth(selected, -1);
@@ -588,31 +619,7 @@ export async function getDebtTrackerMonth(userId: string, month: string | null |
     .filter((c) => c.due || (c.row && !isEmptyRow(c.row)));
 
   const rows = debts
-    .map((l) => {
-      const row = l.months.find((r) => r.month === selected);
-      if (!row || isEmptyRow(row)) return null;
-      const settled = settledKeys.has(l.key);
-      return {
-        settled,
-        /** Paid off and nothing happened this month: shown on the Closed tab instead of the sheet. */
-        idle: settled && isIdleSettledRow(row),
-        key: l.key,
-        name: l.name,
-        kind: l.kind,
-        detail: l.detail,
-        href: l.href,
-        closed: l.closed,
-        row,
-        notes: l.notes.get(selected) ?? [],
-        pendingEmis: l.pendingEmis.get(selected) ?? [],
-        // This month's bill, else the earlier bill that falls due this month (e.g. last month's statement).
-        bill: l.bills.get(selected) ?? [...l.bills.values()].find((b) => b.dueDate && monthKey(b.dueDate) === selected) ?? null,
-        due: l.dues.get(selected) ?? null,
-        entryDueDate: l.dues.get(selected)?.source === "entered" ? l.dues.get(selected)!.dueDate : null,
-        rate: effectiveRate(row.interest, row.opening),
-        annualRatePct: l.annualRatePct,
-      };
-    })
+    .map((l) => sheetRowOf(l, selected, settledKeys))
     .filter((r): r is NonNullable<typeof r> => r !== null)
     .sort((a, b) => ["LOAN", "CARD", "PERSON", "OTHER"].indexOf(a.kind) - ["LOAN", "CARD", "PERSON", "OTHER"].indexOf(b.kind) || b.row.closing.comparedTo(a.row.closing));
 
